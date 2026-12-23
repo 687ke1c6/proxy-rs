@@ -1,16 +1,17 @@
 use clap::{Args, Parser, Subcommand};
-use std::path::PathBuf;
 
 const USAGE: &str = "\
 proxy-rs <socks5|http|tunnel|rsync> [OPTIONS]     run a server in that mode
        proxy-rs --listen <ADDR> [-n <NODE_ID>]           run a client: forward a local port to a server
        proxy-rs --pipe -n <NODE_ID> [ARGS]...            run a client: forward stdin/stdout to a server
-       proxy-rs whoami                                   print this node's id";
+       proxy-rs whoami                                   print this node's id
+       proxy-rs configs                                  list the named configs (--config <NAME>)";
 
 const AFTER_HELP: &str = "\
 The server decides what a connection does (its mode); a client only forwards bytes to
 it, so the same client command works against any server. One server runs one mode: for
-several on a host, give each its own --config file (and so its own node id).";
+several on a host, give each its own config (and so its own node id): --config <NAME> uses
+~/.proxy-rs/<NAME>.toml, created on first use.";
 
 #[derive(Parser)]
 #[command(
@@ -21,10 +22,11 @@ several on a host, give each its own --config file (and so its own node id).";
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// config file: this node's key, saved servers and allowed clients; created if
-    /// missing [default: ~/.proxy-rs/config.toml]
-    #[arg(short = 'c', long, value_name = "FILE", env = "PROXY_RS_CONFIG", global = true)]
-    pub config: Option<PathBuf>,
+    /// this node's config (key, saved servers, allowed clients), created if missing: a
+    /// name for ~/.proxy-rs/<NAME>.toml, or a file path (containing '/' or ending in
+    /// .toml) [default: config, i.e. ~/.proxy-rs/config.toml]
+    #[arg(short = 'c', long, value_name = "NAME|FILE", env = "PROXY_RS_CONFIG", global = true)]
+    pub config: Option<String>,
 
     #[command(flatten)]
     pub client: ClientArgs,
@@ -77,6 +79,8 @@ pub enum Command {
     Rsync(RsyncArgs),
     /// Print this node's id (for a server's --allow, or a client's -n) and nothing else
     Whoami,
+    /// List the named configs in ~/.proxy-rs (use one with --config <NAME>) and their node ids
+    Configs,
 }
 
 #[derive(Args)]

@@ -37,7 +37,7 @@ e2e:
 
 # Config file for the server recipes. Separate from the default one the client recipes
 # use, so a server and a client can run on this machine (each file is its own node id).
-server_config := env_var('HOME') + "/.proxy-rs/server.toml"
+server_config := "server"
 
 # Print this machine's client node id (for a server's --allow)
 whoami:

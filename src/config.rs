@@ -1,6 +1,7 @@
-//! The config file: one TOML file per node (`~/.proxy-rs/config.toml`, or `--config <file>`)
-//! holding its secret key, the servers it knows (client side) and the clients it admits
-//! (server side). Created on first use; a second node on the same host is just another file.
+//! The config file: one TOML file per node (`~/.proxy-rs/config.toml`, `--config <name>` for
+//! `~/.proxy-rs/<name>.toml`, or `--config <path>`) holding its secret key, the servers it
+//! knows (client side) and the clients it admits (server side). Created on first use; a
+//! second node on the same host is just another file.
 //!
 //! Edits go through `toml_edit`, so comments and hand edits survive a rewrite.
 
@@ -21,35 +22,137 @@ pub const SERVERS: &str = "servers";
 pub const CLIENTS: &str = "clients";
 const SECRET_KEY: &str = "secret-key";
 
+/// Name of the default config, `~/.proxy-rs/config.toml`.
+pub const DEFAULT_NAME: &str = "config";
+const EXTENSION: &str = "toml";
+
 static OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
-/// Points `config_path()` at `path` (from `--config`). Call at most once, before anything
-/// reads the config.
-pub fn set_config_override(path: PathBuf) {
+/// What a `--config` value refers to.
+#[derive(Debug, PartialEq)]
+enum ConfigArg<'a> {
+    /// A named config in the config directory: `<dir>/<name>.toml`.
+    Name(&'a str),
+    /// A file path, used as given.
+    Path(&'a Path),
+}
+
+/// A value containing a path separator or ending in `.toml` is a path; anything else is a
+/// name, which must be letters, digits, `-` and `_` (so it can't leave the config directory).
+fn parse_config_arg(value: &str) -> Result<ConfigArg<'_>, String> {
+    let path = Path::new(value);
+    if value.contains('/') || value.contains(std::path::MAIN_SEPARATOR) || path.extension().is_some_and(|e| e == EXTENSION) {
+        return Ok(ConfigArg::Path(path));
+    }
+    if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Ok(ConfigArg::Name(value));
+    }
+    Err(format!(
+        "invalid config name {value:?}: a name may only contain letters, digits, '-' and '_' \
+         (for a file, give a path containing '/' or ending in .{EXTENSION}, e.g. ./{value}.{EXTENSION})"
+    ))
+}
+
+/// The directory holding named configs: `~/.proxy-rs`.
+pub fn config_dir() -> Result<PathBuf> {
+    Ok(dirs::home_dir().context("failed to determine home directory")?.join(".proxy-rs"))
+}
+
+fn named_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(name).with_extension(EXTENSION)
+}
+
+/// Points `config_path()` at the config named or given by `value` (from `--config`). Call at
+/// most once, before anything reads the config. The error is a usage message.
+pub fn set_config_override(value: &str) -> Result<(), String> {
+    let path = match parse_config_arg(value)? {
+        ConfigArg::Name(name) => named_path(&config_dir().map_err(|e| format!("{e:#}"))?, name),
+        ConfigArg::Path(path) => path.to_path_buf(),
+    };
     let _ = OVERRIDE.set(path);
+    Ok(())
+}
+
+/// The config file in use, without touching the filesystem.
+pub fn selected_path() -> Result<PathBuf> {
+    Ok(match OVERRIDE.get() {
+        Some(path) => path.clone(),
+        None => named_path(&config_dir()?, DEFAULT_NAME),
+    })
 }
 
 /// The config file: `~/.proxy-rs/config.toml` unless overridden. Creates its directory.
 pub fn config_path() -> Result<PathBuf> {
-    let path = match OVERRIDE.get() {
-        Some(path) => path.clone(),
-        None => dirs::home_dir()
-            .context("failed to determine home directory")?
-            .join(".proxy-rs")
-            .join("config.toml"),
-    };
+    let path = selected_path()?;
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
     }
     Ok(path)
 }
 
-/// ` config=<file>` for the end of every startup banner, as an absolute path.
+/// The name `path` can be referred to by, if it's a config in the config directory.
+fn name_of(path: &Path) -> Option<String> {
+    let dir = config_dir().ok()?;
+    let path = std::path::absolute(path).ok()?;
+    if path.parent()? != dir || path.extension()? != EXTENSION {
+        return None;
+    }
+    let name = path.file_stem()?.to_str()?;
+    matches!(parse_config_arg(name), Ok(ConfigArg::Name(_))).then(|| name.to_string())
+}
+
+/// ` config=<file>` for the end of every startup banner, as an absolute path, prefixed by
+/// its name (`config=<name> (<file>)`) when it's in the config directory.
 pub fn banner_suffix() -> String {
     match config_path() {
-        Ok(path) => format!(" config={}", std::path::absolute(&path).unwrap_or(path).display()),
+        Ok(path) => {
+            let shown = std::path::absolute(&path).unwrap_or(path);
+            match name_of(&shown) {
+                Some(name) => format!(" config={name} ({})", shown.display()),
+                None => format!(" config={}", shown.display()),
+            }
+        }
         Err(e) => format!(" config=? ({e:#})"),
     }
+}
+
+/// One named config, as listed by `proxy-rs configs`.
+pub struct NamedConfig {
+    pub name: String,
+    pub path: PathBuf,
+    /// Its node id, or why it couldn't be read.
+    pub id: Result<EndpointId>,
+}
+
+/// The named configs in the config directory, sorted by name. Reads them only: a missing
+/// directory is an empty list, and a file without a key isn't given one.
+pub fn list_named() -> Result<Vec<NamedConfig>> {
+    let dir = config_dir()?;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("failed to read {}", dir.display())),
+    };
+    let mut configs = Vec::new();
+    for entry in entries {
+        let path = entry.with_context(|| format!("failed to read {}", dir.display()))?.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = name_of(&path) else { continue };
+        let id = read(&path).and_then(|doc| {
+            let hex = doc
+                .get(SECRET_KEY)
+                .with_context(|| format!("no {SECRET_KEY} yet"))?
+                .as_str()
+                .with_context(|| format!("{SECRET_KEY} must be a string"))?
+                .to_string();
+            Ok(SecretKey::from_str(hex.trim()).with_context(|| format!("invalid {SECRET_KEY}"))?.public())
+        });
+        configs.push(NamedConfig { name, path, id });
+    }
+    configs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(configs)
 }
 
 /// Content of a new config file. Both tables are empty, so on its own (no `--allow`) a
@@ -58,8 +161,8 @@ fn template(secret_key_hex: &str) -> String {
     format!(
         "\
 # proxy-rs config: this node's identity, the servers it knows (when run as a client) and
-# the clients it admits (when run as a server). Use another file (--config) to run a
-# second node with its own node id.
+# the clients it admits (when run as a server). Use another config (--config <name>) to
+# run a second node with its own node id.
 
 # This node's secret key; its node id (`proxy-rs whoami`) derives from it. Keep it private.
 {SECRET_KEY} = \"{secret_key_hex}\"
@@ -219,6 +322,24 @@ mod tests {
     fn ids() -> (EndpointId, EndpointId, EndpointId) {
         let id = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
         (id(1), id(2), id(3))
+    }
+
+    #[test]
+    fn config_arg_is_a_name_unless_it_looks_like_a_path() {
+        assert_eq!(parse_config_arg("homelab"), Ok(ConfigArg::Name("homelab")));
+        assert_eq!(parse_config_arg("my_server-2"), Ok(ConfigArg::Name("my_server-2")));
+        assert_eq!(parse_config_arg("server.toml"), Ok(ConfigArg::Path(Path::new("server.toml"))));
+        assert_eq!(parse_config_arg("./server"), Ok(ConfigArg::Path(Path::new("./server"))));
+        assert_eq!(parse_config_arg("/etc/proxy.conf"), Ok(ConfigArg::Path(Path::new("/etc/proxy.conf"))));
+        for bad in ["", "..", ".", "my server", "a.b", "\u{e9}t\u{e9}"] {
+            assert!(parse_config_arg(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn named_configs_live_in_the_config_dir() {
+        let dir = Path::new("/home/u/.proxy-rs");
+        assert_eq!(named_path(dir, "homelab"), Path::new("/home/u/.proxy-rs/homelab.toml"));
     }
 
     #[test]

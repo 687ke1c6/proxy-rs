@@ -53,6 +53,28 @@ fn client_run(client: &ClientArgs, on_cli: impl Fn(&str) -> bool) -> Result<Clie
     }
 }
 
+/// `proxy-rs configs`: one line per named config, `<name>  <node id>`, the one in use
+/// marked with `*`. Read-only: creates nothing.
+fn list_configs() -> Result<()> {
+    let dir = config::config_dir()?;
+    let configs = config::list_named()?;
+    if configs.is_empty() {
+        eprintln!("No configs in {} yet; `proxy-rs --config <NAME> whoami` creates one.", dir.display());
+        return Ok(());
+    }
+    let current = config::selected_path().ok().and_then(|p| std::path::absolute(p).ok());
+    let width = configs.iter().map(|c| c.name.len()).max().unwrap_or(0);
+    for c in configs {
+        let mark = if current.as_deref() == Some(c.path.as_path()) { '*' } else { ' ' };
+        let id = match c.id {
+            Ok(id) => id.to_string(),
+            Err(e) => format!("({e:#})"),
+        };
+        println!("{mark} {:width$}  {id}", c.name);
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let matches = Cli::command().get_matches();
@@ -72,8 +94,10 @@ async fn main() -> Result<()> {
     };
 
     // First, so every banner (and anything else) sees the right config file.
-    if let Some(path) = cli.config.clone() {
-        config::set_config_override(path);
+    if let Some(value) = &cli.config {
+        config::set_config_override(value).unwrap_or_else(|msg| {
+            Cli::command().error(ErrorKind::ValueValidation, msg).exit()
+        });
     }
 
     // In pipe mode stdout is the data stream, and whoami's stdout is meant to be captured
@@ -119,6 +143,7 @@ async fn main() -> Result<()> {
             println!("{}", config::load_secret_key()?.public());
             Ok(())
         }
+        (Some(Command::Configs), _) => list_configs(),
         (None, Some(ClientRun::Listen { addr, retry })) => {
             run_listen(addr, node_id, name, retry).await.map_err(|e| failed("Client failed", e))
         }

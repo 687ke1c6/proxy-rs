@@ -12,6 +12,7 @@ cargo run -- tunnel --allow <client-id> --remote-host localhost --remote-port 22
 cargo run -- rsync --allow <client-id> -v media:/media                  # server: rsync pushes into a volume
 cargo run -- --listen 127.0.0.1:1080 -n <node-id>                       # client: forward a local port to a server (any mode)
 cargo run -- whoami                                                     # print this node's id (for a server's --allow)
+cargo run -- configs                                                    # list named configs (~/.proxy-rs/*.toml) and their node ids
 rsync -av -e "'target/debug/proxy-rs' --pipe -n <node-id>" ./dir/ "x:media/subdir/"  # rsync push, client in pipe mode
 cargo clippy                  # lint
 cargo test                    # run unit tests (-t pattern matcher in src/protocols/stream/target_policy.rs, config file in src/config.rs, allowlist in src/allowlist.rs, message framing in src/protocols/codec.rs)
@@ -19,7 +20,7 @@ cargo test -- --ignored       # run the e2e smoke test (see below)
 just                          # list the justfile recipes (build/check/e2e/server/listen/sync/docker/armv7 wrappers)
 ```
 
-The binary is `proxy-rs`. A server and a client on the same machine need different `--config` files (a config file is a node identity, and a node can't connect to itself).
+The binary is `proxy-rs`. A server and a client on the same machine need different configs (`--config <name>`) (a config file is a node identity, and a node can't connect to itself).
 
 ### End-to-end test (`tests/e2e/`)
 
@@ -33,11 +34,12 @@ This is a P2P proxy built on [iroh](https://github.com/n0-computer/iroh). The se
 
 ### Mode selection (`main.rs`, `cli.rs`)
 
-Top-level subcommands are the server modes plus `whoami`; **no subcommand means client**:
+Top-level subcommands are the server modes plus `whoami` and `configs`; **no subcommand means client**:
 - `socks5 -t <pattern>` / `http -t <pattern>` → proxy server; `-t`/`--target` (required, repeatable) is the allowlist of targets clients' applications may ask for
 - `tunnel --remote-host <h> --remote-port <p>` → every client stream is connected to that one target (no `-t`: there's nothing for a client to choose)
 - `rsync -v name:path` → rsync push server; `-v`/`--volume` (required, repeatable) declares the directories pushes may write into
 - `whoami` → prints this node's id (from the config file's key) and nothing else on stdout: the `proxy-rs vX.Y.Z whoami` banner and logs go to stderr, so `$(proxy-rs whoami)` works; no network
+- `configs` → lists the named configs in `~/.proxy-rs` (`config::list_named`), one `<name>  <node id>` line each on stdout, `*` marking the one in use; read-only (a file without a key shows the error instead of getting one), no banner
 - `--listen <addr>` (no subcommand) → client: forwards every connection accepted on `<addr>` to the server; `--retry` keeps it running without the server
 - `--pipe [args...]` (no subcommand) → client: forwards stdin/stdout to the server over one stream, for use as another program's transport: rsync's `-e` (`rsync -av -e "'<proxy-rs>' --pipe -n <node-id>" ./dir/ "x:<volume>/<dir>/"`, against an `rsync` server; rsync appends `<host> rsync --server <flags> . <path>`, which the client forwards untouched as `Open.args`) or ssh's `ProxyCommand` (against a `tunnel` server). Requires `-n`/`--name` (stdin is the data stream, so no interactive menu)
 
@@ -78,7 +80,7 @@ Two protocols, each a directory with `alpn.rs` (constant string), `*_header.rs` 
 
 ### Client flow (`src/client/`)
 
-Every mode starts with a one-line summary: `BANNER` (`proxy-rs vX.Y.Z`, in `main.rs`) plus mode and settings, e.g. `proxy-rs v0.2.0 listen 127.0.0.1:1080 retry`; servers and `run_listen` print their own, whoami/pipe's is printed by `main.rs` to stderr. Every banner ends with ` config=<file>` (`config::banner_suffix`, absolute path, shown whether default or set by `--config`/`PROXY_RS_CONFIG`); `main.rs` applies the override before anything prints. Node ids on the console are shortened with `identity::short_id` (`3f1eb...58d`: first 5 and last 3 chars) everywhere except where this node's own id is shown to be copied: every mode prints it in full, bare, on its own line at startup — a server as its last startup line, `--listen` right after its banner, `whoami` as its only stdout, and `--pipe` after its banner on stderr (stdout is the data stream there).
+Every mode starts with a one-line summary: `BANNER` (`proxy-rs vX.Y.Z`, in `main.rs`) plus mode and settings, e.g. `proxy-rs v0.2.0 listen 127.0.0.1:1080 retry`; servers and `run_listen` print their own, whoami/pipe's is printed by `main.rs` to stderr. Every banner ends with ` config=<name> (<file>)`, or ` config=<file>` outside `~/.proxy-rs` (`config::banner_suffix`, absolute path, shown whether default or set by `--config`/`PROXY_RS_CONFIG`); `main.rs` applies the override before anything prints. Node ids on the console are shortened with `identity::short_id` (`3f1eb...58d`: first 5 and last 3 chars) everywhere except where this node's own id is shown to be copied: every mode prints it in full, bare, on its own line at startup — a server as its last startup line, `--listen` right after its banner, `whoami` as its only stdout, and `--pipe` after its banner on stderr (stdout is the data stream there).
 
 `client.rs` always pings the server first. `ping_server` returns the ping connection, which callers keep open (`_session`) for their whole run; a `NotAllowed` error type marks an allowlist refusal. Clients behave like ncat/telnet by default: no server, or losing it, means exit with an error (non-zero).
 
@@ -98,7 +100,7 @@ Ctrl-C (SIGINT), SIGTERM and SIGHUP are caught and reported as `Received <signal
 
 ### Persistent state: the config file (`src/config.rs`)
 
-One TOML file per node, `~/.proxy-rs/config.toml` by default (`config_path()`), or `--config`/`PROXY_RS_CONFIG` (`main.rs` calls `config::set_config_override()` before anything reads it). There are no separate key or list files, and no server/client distinction in the file: **a config file is a node identity**, used by whichever role runs with it. Several servers on one host, or a server plus a client, each need their own file.
+One TOML file per node, `~/.proxy-rs/config.toml` by default (`config_path()`; `selected_path()` is the same without creating the directory), or `--config`/`PROXY_RS_CONFIG` (`main.rs` calls `config::set_config_override()` before anything reads it, and reports its error as a usage error). The value is a **name or a path** (`parse_config_arg`): containing `/` or ending in `.toml` means a path, used as given; anything else is a name (`[A-Za-z0-9_-]+`, so it can't leave the directory) for `~/.proxy-rs/<name>.toml` (`config_dir()`); the default is the name `config`. The banner shows a config in that directory as `config=<name> (<abs path>)`, others as `config=<abs path>`. There are no separate key or list files, and no server/client distinction in the file: **a config file is a node identity**, used by whichever role runs with it. Several servers on one host, or a server plus a client, each need their own file.
 
 ```toml
 secret-key = "<hex iroh::SecretKey>"   # determines the node id

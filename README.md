@@ -28,7 +28,7 @@ Clients address the server by its iroh **node ID** rather than an IP address. ir
 - **rsync server.** Use `proxy-rs --pipe` as rsync's `-e` transport in place of ssh, to push into named volumes.
 - **The server owns the policy.** The server's mode and flags define everything a client can do; SOCKS5/HTTP targets are limited to an allowlist (`-t localhost:22`, `-t '*.lan:*'`, …).
 - **Client allowlist.** Each client has its own stable node ID. The server only admits the ones you list, and you can add or revoke clients without a restart.
-- **One config file per node.** Key, saved servers and allowed clients live in one TOML file; a second server on the same host is just another `--config` file.
+- **One config file per node.** Key, saved servers and allowed clients live in one TOML file; a second server on the same host is just another named config (`--config <name>`).
 - **Saved servers.** Clients remember node IDs under friendly names (`Brave Otter`, `Sleepy Heron`, …) and show a picker when you don't pass one.
 - **arm32 builds.** A Dockerfile is included that cross-compiles for armv7.
 
@@ -45,7 +45,7 @@ proxy-rs tunnel --remote-host localhost --remote-port 22
 ```
 
 ```text
-proxy-rs v0.2.0 tunnel -> localhost:22 clients=any config=/home/user/.proxy-rs/config.toml
+proxy-rs v0.2.0 tunnel -> localhost:22 clients=any config=config (/home/user/.proxy-rs/config.toml)
 WARNING: no allowlist: anyone with this node id can connect (see --allow, or [clients] in /home/user/.proxy-rs/config.toml)
 2ee0c38203f21eada4dcc8d744053f5a0952cb7f4833ed16f387f588e0f39977
 ```
@@ -64,7 +64,7 @@ proxy-rs --listen 127.0.0.1:2222 \
 ```
 
 ```text
-proxy-rs v0.2.0 listen 127.0.0.1:2222 config=/home/user/.proxy-rs/config.toml
+proxy-rs v0.2.0 listen 127.0.0.1:2222 config=config (/home/user/.proxy-rs/config.toml)
 Connected to "Plucky Narwhal" [2ee0c...977] (direct)
 ```
 
@@ -103,14 +103,22 @@ secret-key = "90ab…c432"
 7c41d2…9e0b = "laptop"
 ```
 
-Pass `--config <file>` (or `PROXY_RS_CONFIG`) to use another file. Because the key lives in the file, **each config file is a separate node with its own node ID**. That's how you run several servers on one host, or a server and a client on the same machine (a node can't connect to itself):
+Pass `--config <name>` (or `PROXY_RS_CONFIG`) to use another config: `~/.proxy-rs/<name>.toml`, created on first use. Names are letters, digits, `-` and `_`. A value containing `/` or ending in `.toml` is a file path instead, used as given (`--config ./server.toml`). Because the key lives in the file, **each config is a separate node with its own node ID**. That's how you run several servers on one host, or a server and a client on the same machine (a node can't connect to itself):
 
 ```bash
-proxy-rs socks5 -t '*' --config ~/.proxy-rs/socks.toml
-proxy-rs tunnel --remote-host localhost --remote-port 22 --config ~/.proxy-rs/ssh.toml
+proxy-rs socks5 -t '*' --config socks
+proxy-rs tunnel --remote-host localhost --remote-port 22 --config ssh
 ```
 
-`proxy-rs whoami [--config <file>]` prints a node's ID and nothing else.
+`proxy-rs configs` lists the named configs and their node IDs (`*` marks the one in use):
+
+```text
+  config  2ee0c38203f21eada4dcc8d744053f5a0952cb7f4833ed16f387f588e0f39977
+  socks   7c41d2…9e0b
+  ssh     90ab…c432
+```
+
+`proxy-rs whoami [--config <name>]` prints a node's ID and nothing else.
 
 ### Saved servers
 
@@ -238,7 +246,7 @@ ssh -o ProxyCommand="proxy-rs --pipe --name 'Brave Otter'" user@anything
 
 | Flag | Env var | Description |
 |---|---|---|
-| `-c, --config <FILE>` | `PROXY_RS_CONFIG` | Config file (default `~/.proxy-rs/config.toml`). |
+| `-c, --config <NAME\|FILE>` | `PROXY_RS_CONFIG` | Config name (`~/.proxy-rs/<NAME>.toml`) or file path (contains `/` or ends in `.toml`). Default `config`, i.e. `~/.proxy-rs/config.toml`. |
 
 A flag on the command line always wins over its environment variable.
 
