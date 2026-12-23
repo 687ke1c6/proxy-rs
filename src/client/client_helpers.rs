@@ -138,18 +138,10 @@ fn prompt_node_id() -> Result<EndpointId> {
 ///   generated name.
 /// - only `--name`: the saved id for `name`; with `--save`, an unknown name prompts for an id.
 /// - neither: interactive `Select` menu of known servers, plus `<new>`.
-///
-/// Without `--config` there are no saved servers: only `-n` works.
 pub fn resolve_node_id(node_id: Option<String>, name: Option<String>) -> Result<(Option<String>, EndpointId)> {
     let node_id = node_id
         .map(|id| EndpointId::from_str(id.trim()).with_context(|| "Could not parse server node id"))
         .transpose()?;
-    if config::file().is_none() {
-        anyhow::ensure!(name.is_none(), "--name needs --config <NAME>: saved server names live in a config");
-        return node_id.map(|id| (None, id)).context(
-            "pass -n <node-id>: without --config there are no saved servers to pick from",
-        );
-    }
     let save = config::saving();
     match (node_id, name) {
         (Some(id), Some(name)) => {
@@ -199,8 +191,7 @@ pub fn resolve_node_id(node_id: Option<String>, name: Option<String>) -> Result<
                     Ok((Some(name), id))
                 }
                 None => anyhow::bail!(
-                    "no saved server named \"{name}\" in config {}; save one with --name \"{name}\" -n <node-id> --save",
-                    config::display_name()
+                    "no saved server named \"{name}\"; pass -n <node-id> too (add --save <run> to keep it)"
                 ),
             }
         }
@@ -208,9 +199,8 @@ pub fn resolve_node_id(node_id: Option<String>, name: Option<String>) -> Result<
     }
 }
 
-/// Reads the config file's `[servers]`, in file order (empty without a config).
+/// Reads the config file's `[servers]`, in file order.
 fn load() -> Result<Vec<KnownServer>> {
-    let Some(path) = config::file() else { return Ok(Vec::new()) };
-    let entries = config::read_ids(&path, config::SERVERS)?;
+    let entries = config::read_ids(&config::config_path()?, config::SERVERS)?;
     Ok(entries.into_iter().map(|(id, name)| KnownServer { id, name }).collect())
 }

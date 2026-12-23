@@ -24,7 +24,7 @@ COPY --from=builder /usr/local/cargo/bin/proxy-rs /usr/local/bin/proxy-rs
 USER rust
 WORKDIR /home/rust
 
-# No --config: a new node id on every start. To keep one, mount a volume on
-# /home/rust/.proxy-rs, save a run into it once (`proxy-rs --config server socks5 -t '*' --save`)
-# and run `proxy-rs --config server`.
+# Each container is one instance with its own node id, kept in
+# /home/rust/.proxy-rs/config.toml: mount a volume there to keep it (and saved runs,
+# e.g. `--save main` then CMD ["proxy-rs", "run", "main"]) when the container is recreated.
 CMD ["proxy-rs", "socks5", "-t", "*"]

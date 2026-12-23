@@ -28,7 +28,7 @@ Clients address the server by its iroh **node ID** rather than an IP address. ir
 - **rsync server.** Use `proxy-rs --pipe` as rsync's `-e` transport in place of ssh, to push into named volumes.
 - **The server owns the policy.** The server's mode and flags define everything a client can do; SOCKS5/HTTP targets are limited to an allowlist (`-t localhost:22`, `-t '*.lan:*'`, …).
 - **Client allowlist.** Each client has its own stable node ID. The server only admits the ones you list, and you can add or revoke clients without a restart.
-- **Named, saved nodes.** `--config <name> ... --save` stores a node's key, what it runs, its servers and its allowed clients in `~/.proxy-rs/<name>.toml`; `proxy-rs --config <name>` runs it again. Without `--config`, nothing is written and the node id is temporary.
+- **One identity per instance, saved runs.** An instance keeps its key (so its node ID), servers and allowed clients in `~/.proxy-rs/config.toml`. Add `--save <name>` to any command to keep it, and `proxy-rs run <name>` to rerun it.
 - **Saved servers.** Clients remember node IDs under friendly names (`Brave Otter`, `Sleepy Heron`, …) and show a picker when you don't pass one.
 - **arm32 builds.** A Dockerfile is included that cross-compiles for armv7.
 
@@ -45,13 +45,12 @@ proxy-rs tunnel --remote-host localhost --remote-port 22
 ```
 
 ```text
-proxy-rs v0.2.0 tunnel -> localhost:22 clients=any config=none (temporary node id)
-WARNING: no allowlist: anyone with this node id can connect (see --allow)
-WARNING: no --config: this node id changes on every run (keep one with --config <NAME> --save)
+proxy-rs v0.2.0 tunnel -> localhost:22 clients=any config=/home/user/.proxy-rs/config.toml
+WARNING: no allowlist: anyone with this node id can connect (see --allow, or [clients] in /home/user/.proxy-rs/config.toml)
 2ee0c38203f21eada4dcc8d744053f5a0952cb7f4833ed16f387f588e0f39977
 ```
 
-Note the `WARNING`s: with no client allowlist any client that knows the node ID can connect, and without a config the node ID is new on every run. That's the quickest setup, not a lasting or safe one (see [Saved nodes](#saved-nodes-configs) and [Allowing clients](#allowing-clients)).
+Note the `WARNING`: with no client allowlist any client that knows the node ID can connect. That's the simplest setup, not a safe one (see [Allowing clients](#allowing-clients)).
 
 The first line sums up the server: version, mode, what it reaches, how many clients are allowed (`clients=any` means no allowlist) and its config. The last line is the server's iroh **node ID**.
 
@@ -65,7 +64,7 @@ proxy-rs --listen 127.0.0.1:2222 \
 ```
 
 ```text
-proxy-rs v0.2.0 listen 127.0.0.1:2222 config=none (temporary node id)
+proxy-rs v0.2.0 listen 127.0.0.1:2222 config=/home/user/.proxy-rs/config.toml
 5d1a0e…41b7
 Connected to [2ee0c...977] (direct)
 ```
@@ -88,71 +87,73 @@ Putting it together:
 
 ## Concepts
 
-### Saved nodes (configs)
+### Identity: one per instance
 
-Without `--config`, a node gets a new key (so a new node ID) on every run, and nothing is written to disk. To keep a node, give it a name and `--save` it:
-
-```bash
-proxy-rs --config ssh tunnel --remote-host localhost --remote-port 22 --save
-```
-
-```text
-Created config ssh (/home/user/.proxy-rs/ssh.toml) with a new node id
-Saved the run of config ssh: tunnel -> localhost:22
-Run it with: proxy-rs --config ssh
-2ee0c38203f21eada4dcc8d744053f5a0952cb7f4833ed16f387f588e0f39977
-```
-
-`--save` writes and exits; it doesn't run. From then on the name alone runs it, with the same node ID every time:
-
-```bash
-proxy-rs --config ssh
-```
-
-Clients work the same way: save the client, then run it by name:
-
-```bash
-proxy-rs --config laptop --listen 127.0.0.1:2222 -n 2ee0c…9977 --name "Home SSH" --save
-proxy-rs --config laptop
-```
-
-- **Names and paths.** `--config <name>` (or `PROXY_RS_CONFIG`) means `~/.proxy-rs/<name>.toml`. Names are letters, digits, `-` and `_`. A value containing `/` or ending in `.toml` is a file path instead, used as given (`--config ./server.toml`).
-- **A config must exist** unless `--save` is given, so a typo is an error (`no config named "shh" ... (did you mean "ssh"?)`) rather than a new node.
-- **Re-saving** replaces the saved run. Server `--allow` IDs are added to `[clients]` and a client's server to `[servers]`; those tables are never replaced, so labels survive.
-- **Overriding.** Client flags given with a saved client config replace the saved ones for that run (`proxy-rs --config laptop --retry`, or `-n`/`--name` for another server). A mode, `--listen` or `--pipe` on the command line ignores the saved run completely.
-- **Identity only.** `proxy-rs --config laptop whoami --save` creates a config without a run, e.g. to get a client's node ID for a server's `--allow`. `proxy-rs whoami --config <name>` prints a config's ID and nothing else. Plain `whoami` with no `--config` is an error, since the ID would be thrown away.
-- **Each config is a separate node** with its own node ID. That's how you run several servers on one host, or a server and a client on the same machine (a node can't connect to itself).
-
-`proxy-rs configs` lists the named configs, what each runs, and its node ID (`*` marks the one selected with `--config`):
-
-```text
-  backup  pipe -> "Media Box" [0cc06...f84]                      2e4689…152a
-  laptop  listen 127.0.0.1:2222 -> "Home SSH" [2ee0c...977]      149d70…99d1
-  ssh     tunnel -> localhost:22                                 2ee0c3…9977
-```
-
-A config file looks like this (comments trimmed):
+Each instance (a machine, or a container with its own filesystem) is one node, with one node ID that stays the same across runs. Its key lives in `~/.proxy-rs/config.toml`, created on first run, next to its saved servers, allowed clients and saved runs:
 
 ```toml
 secret-key = "90ab…c432"        # this node's key: its node ID derives from it. Keep it private.
-
-[run]                            # what `proxy-rs --config <name>` runs; keys are the long flag names
-mode = "tunnel"                  # socks5, http, tunnel or rsync; absent for a client (listen/pipe, node-id, retry)
-remote-host = "localhost"
-remote-port = 22
 
 [servers]                        # client side: <node-id> = "<name>"
 2ee0c38203f21eada4dcc8d744053f5a0952cb7f4833ed16f387f588e0f39977 = "Home SSH"
 
 [clients]                        # server side: <node-id> = "<label>"
 7c41d2…9e0b = "laptop"
+
+[run.ssh]                        # a saved run (see below); keys are the long flag names
+mode = "tunnel"
+remote-host = "localhost"
+remote-port = 22
 ```
 
-Your existing `~/.proxy-rs/config.toml` (the old default) keeps working as `--config config`.
+`proxy-rs whoami` prints the node ID and nothing else.
+
+Run **one `proxy-rs` per instance**. Two processes with the same key would claim the same node ID. To run several nodes on one machine (say, a server and a client while testing), give each its own instance directory with `--home <dir>` or `PROXY_RS_HOME`:
+
+```bash
+proxy-rs --home ~/.proxy-rs-server socks5 -t '*'
+```
+
+In containers, mount a volume on `/home/rust/.proxy-rs` to keep the node ID when the container is recreated.
+
+### Saved runs
+
+Add `--save <name>` to a server or client command to save it instead of running it, then run it by name:
+
+```bash
+proxy-rs tunnel --remote-host localhost --remote-port 22 --save ssh
+```
+
+```text
+Saved run ssh: tunnel -> localhost:22
+Run it with: proxy-rs run ssh
+```
+
+```bash
+proxy-rs run ssh
+```
+
+Clients work the same way:
+
+```bash
+proxy-rs --listen 127.0.0.1:2222 -n 2ee0c…9977 --name "Home SSH" --retry --save home
+proxy-rs run home
+```
+
+- **`proxy-rs runs`** lists them:
+  ```text
+  ssh     tunnel -> localhost:22
+  home    listen 127.0.0.1:2222 -> "Home SSH" [2ee0c...977] retry
+  backup  pipe -> "Home SSH" [2ee0c...977]
+  ```
+- **Re-saving** under the same name replaces the run. To delete one, remove its `[run.<name>]` table from the config file.
+- **Allowed clients and servers aren't part of the run.** A server's `--allow` IDs are added to `[clients]`, and a client's server to `[servers]`, so labels and names are kept in one place.
+- **Overriding.** Client flags after the name replace the saved ones for that run: `proxy-rs run home --retry`, or `-n`/`--name` for another server. Anything else after the name is passed on, which is how rsync's arguments reach a saved `--pipe` (see [`--pipe`](#--pipe-forward-stdinstdout)).
+- **Names** are letters, digits, `-` and `_`. A mistyped name is an error with a suggestion (`no saved run named "shh" (did you mean "ssh"?)`).
 
 ### Saved servers
 
-A client's `[servers]` table maps server node IDs to names, so you can pass `--name "Home SSH"` instead of `-n <node-id>`. Entries are added by `--save` (under `--name`, or a generated `Adjective Animal` name), or by picking `<new>` in the menu. Edit the file to rename or remove servers. With a config and neither `--node-id` nor `--name`, the client shows a menu of saved servers. Without a config there are no saved servers, so `-n` is required.
+A client's `[servers]` table maps server node IDs to names, so you can pass `--name "Home SSH"` instead of `-n <node-id>`. Entries are added by `--save` (under `--name`, or a generated `Adjective Animal` name), or by picking `<new>` in the menu. Edit the file to rename or remove servers. With neither `--node-id` nor `--name`, the client shows a menu of saved servers.
 
 ### Allowing clients
 
@@ -160,14 +161,14 @@ A server admits the node IDs in its config file's `[clients]` table plus any giv
 
 If neither lists any client, the server accepts **any** client (unsafe) and prints a WARNING.
 
-A client with no config has a new node ID every run, so it can only reach servers without an allowlist. Give it a config:
-
 ```bash
-# on the client: create its config and print its node id
-proxy-rs --config laptop whoami --save
-# on the server: save the id into [clients] along with the run
-proxy-rs --config socks socks5 -t '*' --allow 7c41d2…9e0b --save
-proxy-rs --config socks
+# on the client
+proxy-rs whoami
+# on the server: for one run...
+proxy-rs socks5 -t '*' --allow 7c41d2…9e0b
+# ...or saved: the id goes into [clients], the rest into the run
+proxy-rs socks5 -t '*' --allow 7c41d2…9e0b --save socks
+proxy-rs run socks
 ```
 
 ## Usage
@@ -176,12 +177,12 @@ proxy-rs --config socks
 proxy-rs <socks5|http|tunnel|rsync> [OPTIONS]     run a server in that mode
 proxy-rs --listen <ADDR> [-n <NODE_ID>]           run a client: forward a local port to a server
 proxy-rs --pipe -n <NODE_ID> [ARGS]...            run a client: forward stdin/stdout to a server
-proxy-rs --config <NAME>                          run what that config saved (see --save)
-proxy-rs whoami --config <NAME>                   print that config's node id
-proxy-rs configs                                  list the named configs
+proxy-rs run <NAME> [ARGS]...                     run a saved run
+proxy-rs runs                                     list the saved runs
+proxy-rs whoami                                   print this node's id
 ```
 
-Add `--config <NAME> --save` to any server or client command to save it instead of running it.
+Add `--save <NAME>` to any server or client command to save it as a run instead of running it.
 
 ### Server modes
 
@@ -248,7 +249,7 @@ Every connection to the address is forwarded to the server. What you point at it
 |---|---|---|
 | `-l, --listen <ADDR>` | `PROXY_RS_LISTEN` | Local address to listen on. |
 | `-n, --node-id <NODE_ID>` | `PROXY_RS_NODE_ID` | The server to connect to. |
-| `--name <NAME>` | `PROXY_RS_NAME` | A saved server's name (or, with `--save`, the name to save `--node-id` under). Needs `--config`. |
+| `--name <NAME>` | `PROXY_RS_NAME` | A saved server's name (or, with `--save`, the name to save `--node-id` under). |
 | `--retry` | `PROXY_RS_RETRY` | Keep running if the server is unreachable or lost. |
 
 Like `ncat` or `telnet`, a client exits with an error if the server isn't online, or when it goes away. With `--retry` it stays up instead: it listens right away, waits for the server, and reconnects whenever it's lost. Use it for clients that should keep running, e.g. as a service.
@@ -263,11 +264,11 @@ rsync, against an `rsync` server:
 rsync -av -e "proxy-rs --pipe -n <node-id>" ./photos/ "x:media/photos/"
 ```
 
-Or save the pipe once as a config, and use just its name as the transport (rsync's own arguments are passed on after the saved run):
+Or save the pipe once, and use `run <name>` as the transport (rsync's own arguments are passed on after the saved run):
 
 ```bash
-proxy-rs --config backup --pipe -n <node-id> --save
-rsync -av -e "proxy-rs --config backup" ./photos/ "x:media/photos/"
+proxy-rs --pipe -n <node-id> --save backup
+rsync -av -e "proxy-rs run backup" ./photos/ "x:media/photos/"
 ```
 
 - The host before the `:` (`x`) is a placeholder and is ignored, but required.
@@ -278,16 +279,16 @@ ssh, against a `tunnel` server pointing at sshd, with no local port:
 
 ```bash
 ssh -o ProxyCommand="proxy-rs --pipe -n <node-id>" user@anything
-# or, saved: proxy-rs --config homessh --pipe -n <node-id> --save
-ssh -o ProxyCommand="proxy-rs --config homessh" user@anything
+# or, saved: proxy-rs --pipe -n <node-id> --save homessh
+ssh -o ProxyCommand="proxy-rs run homessh" user@anything
 ```
 
 ### Global options
 
 | Flag | Env var | Description |
 |---|---|---|
-| `-c, --config <NAME\|FILE>` | `PROXY_RS_CONFIG` | Config name (`~/.proxy-rs/<NAME>.toml`) or file path (contains `/` or ends in `.toml`). Must exist unless `--save`. Default: none (temporary node ID, nothing written). |
-| `--save` | | Save into `--config` (creating it) instead of running: the mode or client flags as its `[run]`, `--allow` IDs into `[clients]`, the server into `[servers]`. |
+| `--home <DIR>` | `PROXY_RS_HOME` | Instance directory holding `config.toml` (default `~/.proxy-rs`). Another directory is another node. |
+| `--save <NAME>` | | Save the command as a run instead of running it: its flags into `[run.<NAME>]`, `--allow` IDs into `[clients]`, the server into `[servers]`. |
 
 A flag on the command line always wins over its environment variable.
 
@@ -331,4 +332,4 @@ cargo test                  # unit tests
 cargo test -- --ignored     # end-to-end SOCKS5 test (needs the devcontainer)
 ```
 
-The e2e test ([`tests/e2e/socks5_proxy.sh`](tests/e2e/socks5_proxy.sh)) starts a real `socks5` server and a client (`--listen`) in a throwaway `HOME`, each with its own `--config` file: the server's run is saved with `--save` and then started from the config alone. It also starts a local `ncat` HTTP listener on port 4001 as the target. The server only allows `-t localhost:4001` and the test client's node ID (`--allow`). The test curls that listener through the proxy, then checks that a target outside the allowlist (`localhost:4002`) is refused with SOCKS5 reply `0x02`, and that a client without a config (a temporary node ID) is refused at startup. It needs `ncat` installed (the devcontainer has it).
+The e2e test ([`tests/e2e/socks5_proxy.sh`](tests/e2e/socks5_proxy.sh)) starts a real `socks5` server and a client (`--listen`) in a throwaway `HOME`, each with its own instance directory (`PROXY_RS_HOME`): the server is saved with `--save` and started with `run`. It also starts a local `ncat` HTTP listener on port 4001 as the target. The server only allows `-t localhost:4001` and the test client's node ID (`--allow`). The test curls that listener through the proxy, then checks that a target outside the allowlist (`localhost:4002`) is refused with SOCKS5 reply `0x02`, and that a client with another identity is refused at startup. It needs `ncat` installed (the devcontainer has it).

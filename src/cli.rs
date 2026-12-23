@@ -1,22 +1,24 @@
 use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
 
 const USAGE: &str = "\
 proxy-rs <socks5|http|tunnel|rsync> [OPTIONS]     run a server in that mode
        proxy-rs --listen <ADDR> [-n <NODE_ID>]           run a client: forward a local port to a server
        proxy-rs --pipe -n <NODE_ID> [ARGS]...            run a client: forward stdin/stdout to a server
-       proxy-rs --config <NAME>                          run what that config saved (see --save)
-       proxy-rs whoami --config <NAME>                   print that config's node id
-       proxy-rs configs                                  list the named configs";
+       proxy-rs <server or client command> --save <NAME> save it as a run, instead of running it
+       proxy-rs run <NAME> [ARGS]...                     run a saved run
+       proxy-rs runs                                     list the saved runs
+       proxy-rs whoami                                   print this node's id";
 
 const AFTER_HELP: &str = "\
 The server decides what a connection does (its mode); a client only forwards bytes to
-it, so the same client command works against any server. One server runs one mode: for
-several on a host, give each its own config (and so its own node id).
+it, so the same client command works against any server. One server runs one mode.
 
-Without --config a node gets a new node id on every run and nothing is written. To keep
-a node, save it: `proxy-rs --config ssh tunnel --remote-host localhost --remote-port 22
---save` creates ~/.proxy-rs/ssh.toml holding its key and that run; `proxy-rs --config ssh`
-then runs it.";
+An instance has one identity (node id), kept in ~/.proxy-rs/config.toml with its saved
+servers, allowed clients and saved runs; run one proxy-rs per instance (e.g. one per
+container). Save a command to rerun it by name:
+  proxy-rs tunnel --remote-host localhost --remote-port 22 --save ssh
+  proxy-rs run ssh";
 
 #[derive(Parser)]
 #[command(
@@ -27,17 +29,17 @@ then runs it.";
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// this node's config (key, saved run, servers, allowed clients): a name for
-    /// ~/.proxy-rs/<NAME>.toml, or a file path (containing '/' or ending in .toml); must
-    /// exist unless --save [default: none: a new node id every run, nothing saved]
-    #[arg(short = 'c', long, value_name = "NAME|FILE", env = "PROXY_RS_CONFIG", global = true)]
-    pub config: Option<String>,
+    /// instance directory holding config.toml (this node's identity); another directory
+    /// is another node, e.g. to test a server and a client on one machine
+    /// [default: ~/.proxy-rs]
+    #[arg(long, value_name = "DIR", env = "PROXY_RS_HOME", global = true)]
+    pub home: Option<PathBuf>,
 
-    /// save into --config (creating it if needed) instead of running: the mode or client
-    /// flags as its run, --allow ids into [clients], the server into [servers]; then exit.
-    /// With nothing to run (or with whoami), just creates the config
-    #[arg(long, global = true)]
-    pub save: bool,
+    /// save this server or client command as the run NAME (replacing one of that name)
+    /// instead of running it, for `proxy-rs run NAME`; --allow ids go to [clients] and the
+    /// server to [servers]
+    #[arg(long, value_name = "NAME", global = true)]
+    pub save: Option<String>,
 
     #[command(flatten)]
     pub client: ClientArgs,
@@ -90,13 +92,25 @@ pub enum Command {
     Rsync(RsyncArgs),
     /// Print this node's id (for a server's --allow, or a client's -n) and nothing else
     Whoami,
-    /// List the named configs in ~/.proxy-rs (use one with --config <NAME>) and their node ids
-    Configs,
+    /// Run a saved run (see --save); client flags after the name (-n/--name, --retry)
+    /// override the saved ones, other arguments are passed on (e.g. rsync's, for --pipe)
+    Run(RunArgs),
+    /// List the saved runs
+    Runs,
+}
+
+#[derive(Args)]
+pub struct RunArgs {
+    /// name of the saved run
+    pub name: String,
+    /// client overrides, or arguments passed on (rsync appends its remote command here)
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
+    pub rest: Vec<String>,
 }
 
 #[derive(Args)]
 pub struct AllowArgs {
-    /// client node id allowed to connect, as printed by `proxy-rs --config <NAME> whoami` there
+    /// client node id allowed to connect, as printed by `proxy-rs whoami` there
     /// (repeatable); merged with the config file's [clients]; if both are empty, any
     /// client may connect
     #[arg(long = "allow", value_name = "NODE_ID", env = "PROXY_RS_ALLOW", value_delimiter = ',')]

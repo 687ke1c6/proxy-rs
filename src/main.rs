@@ -19,7 +19,7 @@ mod signals;
 mod socks5;
 mod stream_helpers;
 
-use cli::{CLIENT_ARG_IDS, Cli, ClientArgs, Command, ProxyArgs, RsyncArgs, TunnelArgs};
+use cli::{CLIENT_ARG_IDS, Cli, ClientArgs, Command, ProxyArgs, RsyncArgs, RunArgs, TunnelArgs};
 use client::client::{run_listen, run_pipe};
 use protocols::stream::{stream_protocol_handler::Mode, target_policy::TargetPolicy};
 
@@ -52,47 +52,44 @@ fn client_run(client: &ClientArgs, on_cli: impl Fn(&str) -> bool) -> Result<Clie
     }
     match &client.listen {
         Some(addr) => Ok(ClientRun::Listen { addr: addr.clone(), retry: client.retry }),
-        None => Err("nothing to do: pass a server mode (socks5, http, tunnel, rsync), or --listen <ADDR> / --pipe to run a client".into()),
+        None => Err("nothing to do: pass a server mode (socks5, http, tunnel, rsync), --listen <ADDR> / --pipe to run a client, or `run <NAME>` for a saved run".into()),
     }
 }
 
-/// `proxy-rs configs`: one line per named config, `<name>  <run>  <node id>`, the one in
-/// use marked with `*`. Read-only: creates nothing.
-fn list_configs() -> Result<()> {
-    let dir = config::config_dir()?;
-    let configs = config::list_named()?;
-    if configs.is_empty() {
-        eprintln!("No configs in {} yet; `proxy-rs --config <NAME> whoami --save` creates one.", dir.display());
+/// `proxy-rs runs`: one line per saved run, `<name>  <summary>`, in file order.
+fn list_runs() -> Result<()> {
+    let runs = config::list_runs()?;
+    if runs.is_empty() {
+        eprintln!("No saved runs yet; add `--save <NAME>` to a server or client command to save one.");
         return Ok(());
     }
-    let current = config::file().and_then(|p| std::path::absolute(p).ok());
-    let rows: Vec<(char, String, String, String)> = configs
-        .into_iter()
-        .map(|c| {
-            let mark = if current.as_deref() == Some(c.path.as_path()) { '*' } else { ' ' };
-            let (run, id) = match c.info {
-                Ok((id, run)) => (run, id.to_string()),
-                Err(e) => ("?".into(), format!("({e:#})")),
-            };
-            (mark, c.name, run, id)
-        })
-        .collect();
-    let name_width = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
-    let run_width = rows.iter().map(|r| r.2.chars().count()).max().unwrap_or(0);
-    for (mark, name, run, id) in rows {
-        println!("{mark} {name:name_width$}  {run:run_width$}  {id}");
+    let width = runs.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    for (name, summary) in runs {
+        println!("{name:width$}  {summary}");
     }
     Ok(())
 }
 
-/// Puts the config's saved `[run]` in front of the command line, when the command line
-/// doesn't say what to run itself (no mode, no `--listen`/`--pipe`). Client flags given on
-/// the command line (`-n`/`--name`, `--retry`) replace the saved ones; anything else (like
-/// rsync's trailing arguments to a saved `--pipe`) is kept as is.
-fn with_saved_run(matches: ArgMatches, cli: Cli) -> (ArgMatches, Cli) {
-    let on_cli = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
-    if cli.command.is_some() || on_cli("listen") || on_cli("pipe") {
-        return (matches, cli);
+/// `run <name> [args]`: the saved run's arguments, then `args`, parsed as a fresh command
+/// line. Client flags in `args` (`-n`/`--name`, `--retry`) replace the saved ones; anything
+/// else in `args` (like rsync's trailing arguments to a saved `--pipe`) is passed on as is.
+fn expand_run(name: &str, rest: &[String], first: &ArgMatches) -> (ArgMatches, Cli) {
+    let usage_error = |msg: String| -> ! { Cli::command().error(ErrorKind::ArgumentConflict, msg).exit() };
+    let bin = std::env::args_os().next().unwrap_or_else(|| "proxy-rs".into());
+    if CLIENT_ARG_IDS.iter().any(|id| first.value_source(id) == Some(ValueSource::CommandLine)) {
+        usage_error(format!("client flags go after the run's name: proxy-rs run {name} <flags>"));
+    }
+    // What `rest` says on its own, to find the saved keys it overrides.
+    let given = Cli::command()
+        .arg_required_else_help(false)
+        .try_get_matches_from(std::iter::once(bin.clone()).chain(rest.iter().map(OsString::from)))
+        .unwrap_or_else(|e| e.exit());
+    let on_cli = |id: &str| given.value_source(id) == Some(ValueSource::CommandLine);
+    if given.subcommand().is_some() || on_cli("listen") || on_cli("pipe") || on_cli("save") {
+        usage_error(format!(
+            "`run {name}` only takes client overrides (-n/--name, --retry) and arguments to pass on; \
+             to change the run, give the whole command with --save {name}"
+        ));
     }
     let mut skip = Vec::new();
     if on_cli("node_id") || on_cli("name") {
@@ -101,20 +98,11 @@ fn with_saved_run(matches: ArgMatches, cli: Cli) -> (ArgMatches, Cli) {
     if on_cli("retry") {
         skip.push("retry");
     }
-    let saved = config::run_args(&skip).unwrap_or_else(|e| {
-        eprintln!("Error: {e:#}");
-        std::process::exit(2)
-    });
-    if saved.is_empty() {
-        return (matches, cli);
-    }
-    let mut argv: Vec<OsString> = std::env::args_os().collect();
-    let rest = argv.split_off(1.min(argv.len()));
-    argv.extend(saved.iter().map(OsString::from));
-    argv.extend(rest);
-    let matches = Cli::command().try_get_matches_from(&argv).unwrap_or_else(|e| {
+    let saved = config::run_args(name, &skip).unwrap_or_else(|e| usage_error(format!("{e:#}")));
+    let argv = std::iter::once(bin).chain(saved.iter().chain(rest).map(OsString::from));
+    let matches = Cli::command().try_get_matches_from(argv).unwrap_or_else(|e| {
         let _ = e.print();
-        eprintln!("(the saved run of config {} is: {})", config::display_name(), saved.join(" "));
+        eprintln!("(saved run {name} is: {})", saved.join(" "));
         std::process::exit(e.exit_code())
     });
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
@@ -132,10 +120,10 @@ fn parse_allow(allow: &[String]) -> Result<Vec<EndpointId>> {
         .collect()
 }
 
-/// `--save`: writes the run (validated first, as a real run would) into the config instead
-/// of running it. `--allow` ids go to `[clients]` and a client's server to `[servers]`, never
-/// into `[run]`. Messages go to stderr; this node's id is the only stdout.
-fn save(command: Option<Command>, client_run: Option<ClientRun>, node_id: Option<String>, name: Option<String>) -> Result<()> {
+/// `--save <name>`: writes the command (validated first, as a real run would be) as the
+/// saved run `name` instead of running it. `--allow` ids go to `[clients]` and a client's
+/// server to `[servers]`, never into the run. Messages go to stderr.
+fn save(run_name: &str, command: Option<Command>, client_run: Option<ClientRun>, node_id: Option<String>, name: Option<String>) -> Result<()> {
     use toml_edit::Value;
     let mode = match &command {
         Some(Command::Socks5(_)) => Some("socks5"),
@@ -145,15 +133,15 @@ fn save(command: Option<Command>, client_run: Option<ClientRun>, node_id: Option
         _ => None,
     };
     let mut clients = Vec::new();
-    let run: Option<Vec<(&str, Value)>> = match (command, client_run) {
+    let mut run: Vec<(&str, Value)> = match (command, client_run) {
         (Some(Command::Socks5(ProxyArgs { target, allow })), _) | (Some(Command::Http(ProxyArgs { target, allow })), _) => {
             TargetPolicy::parse(&target)?;
             clients = parse_allow(&allow.allow)?;
-            Some(vec![("target", string_array(&target))])
+            vec![("target", string_array(&target))]
         }
         (Some(Command::Tunnel(TunnelArgs { remote_host, remote_port, allow })), _) => {
             clients = parse_allow(&allow.allow)?;
-            Some(vec![("remote-host", remote_host.into()), ("remote-port", i64::from(remote_port).into())])
+            vec![("remote-host", remote_host.into()), ("remote-port", i64::from(remote_port).into())]
         }
         (Some(Command::Rsync(RsyncArgs { volumes, allow })), _) => {
             // Saved resolved, so the run doesn't depend on the directory it's started from.
@@ -164,53 +152,35 @@ fn save(command: Option<Command>, client_run: Option<ClientRun>, node_id: Option
                 .map(|(name, _)| format!("{name}:{}", resolved[name].display()))
                 .collect();
             clients = parse_allow(&allow.allow)?;
-            Some(vec![("volume", string_array(&specs))])
+            vec![("volume", string_array(&specs))]
         }
-        (Some(Command::Whoami), _) | (None, None) => None,
-        (Some(Command::Configs), _) => unreachable!("rejected before saving"),
         (None, Some(ClientRun::Listen { addr, retry })) => {
             let (_, id) = client::client_helpers::resolve_node_id(node_id, name)?;
             let mut run = vec![("listen", addr.into()), ("node-id", id.to_string().into())];
             if retry {
                 run.push(("retry", true.into()));
             }
-            Some(run)
+            run
         }
         (None, Some(ClientRun::Pipe { args })) => {
             anyhow::ensure!(args.is_empty(), "--save doesn't keep --pipe arguments: they're given on each run (e.g. by rsync)");
             let (_, id) = client::client_helpers::resolve_node_id(node_id, name)?;
-            Some(vec![("pipe", true.into()), ("node-id", id.to_string().into())])
+            vec![("pipe", true.into()), ("node-id", id.to_string().into())]
         }
+        _ => unreachable!("main only saves server modes and client runs"),
     };
-    let run = run.map(|mut entries| {
-        if let Some(mode) = mode {
-            entries.insert(0, ("mode", mode.into()));
-        }
-        entries
-    });
-
-    let path = config::file().map(|p| std::path::absolute(&p).unwrap_or(p)).context("--save needs --config")?;
-    let existed = path.exists();
-    // Creates the config (with a new key) if this is its first save.
-    let id = config::load_secret_key()?.public();
-    let saved_run = run.is_some();
-    if let Some(run) = run {
-        config::save_run(run)?;
+    if let Some(mode) = mode {
+        run.insert(0, ("mode", mode.into()));
     }
+
+    let (summary, replaced) = config::save_run(run_name, run)?;
     let added = if clients.is_empty() { 0 } else { config::add_clients(&clients)? };
-
-    let shown = config::display_name();
-    if !existed {
-        eprintln!("Created config {shown} ({}) with a new node id", path.display());
-    }
+    let verb = if replaced { "Replaced" } else { "Saved" };
+    eprintln!("{verb} run {run_name}: {summary}");
     if added > 0 {
-        eprintln!("Added {added} client(s) to [clients] of config {shown} (give them labels there)");
+        eprintln!("Added {added} client(s) to [clients] (give them labels there)");
     }
-    if saved_run {
-        eprintln!("Saved the run of config {shown}: {}", config::summary()?);
-        eprintln!("Run it with: proxy-rs --config {shown}");
-    }
-    println!("{id}");
+    eprintln!("Run it with: proxy-rs run {run_name}");
     Ok(())
 }
 
@@ -220,40 +190,38 @@ async fn main() -> Result<()> {
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let usage_error = |msg: String| -> ! { Cli::command().error(ErrorKind::ArgumentConflict, msg).exit() };
 
-    // First, so every banner (and anything else) sees the right identity.
-    config::select(cli.config.as_deref(), cli.save)
-        .unwrap_or_else(|msg| Cli::command().error(ErrorKind::ValueValidation, msg).exit());
-    let (matches, cli) = with_saved_run(matches, cli);
+    // First, so every banner (and anything else) sees the right instance.
+    config::init(cli.home.clone(), cli.save.is_some());
+    let (matches, cli) = match &cli.command {
+        Some(Command::Run(RunArgs { name, rest })) => {
+            if cli.save.is_some() {
+                usage_error(format!("--save doesn't apply to `run`; to change run {name}, give the whole command with --save {name}"));
+            }
+            expand_run(name, rest, &matches)
+        }
+        _ => (matches, cli),
+    };
     let on_cli = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
 
-    // A subcommand is a server mode (or whoami/configs); without one, the client flags say
-    // what to do. With --save, having nothing to run just creates the config.
-    let nothing_to_run = cli.command.is_none() && cli.client.listen.is_none() && !cli.client.pipe && cli.client.args.is_empty();
+    // A subcommand is a server mode (or whoami/runs); without one, the client flags say
+    // what to do.
     let client_run = match &cli.command {
         Some(_) => {
             if CLIENT_ARG_IDS.iter().any(|id| on_cli(id)) {
-                usage_error("--listen, --pipe, -n/--node-id, --name and --retry are client flags; they can't be combined with a server mode, whoami or configs".into());
+                usage_error("--listen, --pipe, -n/--node-id, --name and --retry are client flags; they can't be combined with a server mode, whoami or runs".into());
             }
             None
         }
-        None if nothing_to_run && cli.save => None,
-        None if nothing_to_run && config::file().is_some() => usage_error(format!(
-            "config {} has no saved run: give a server mode, or --listen/--pipe (add --save to keep it)",
-            config::display_name()
-        )),
         None => Some(client_run(&cli.client, on_cli).unwrap_or_else(|msg| usage_error(msg))),
     };
-    match &cli.command {
-        Some(Command::Configs) if cli.save => usage_error("--save doesn't apply to configs".into()),
-        Some(Command::Whoami) if config::file().is_none() => usage_error(
-            "whoami needs --config <NAME>: without one the node id changes on every run \
-             (create one with `proxy-rs --config <NAME> whoami --save`)"
-                .into(),
-        ),
-        _ => {}
-    }
 
-    if cli.save {
+    if let Some(run_name) = &cli.save {
+        if matches!(cli.command, Some(Command::Whoami | Command::Runs)) {
+            usage_error("--save takes a server or client command to save".into());
+        }
+        if !config::is_valid_run_name(run_name) {
+            usage_error(format!("invalid run name {run_name:?}: use letters, digits, '-' and '_'"));
+        }
         tracing_subscriber::fmt()
             .with_writer(std::io::stderr)
             .with_env_filter(
@@ -262,11 +230,11 @@ async fn main() -> Result<()> {
             )
             .init();
         let ClientArgs { node_id, name, .. } = cli.client;
-        return save(cli.command, client_run, node_id, name).map_err(|e| failed("Save failed", e));
+        return save(run_name, cli.command, client_run, node_id, name).map_err(|e| failed("Save failed", e));
     }
 
     // In pipe mode stdout is the data stream, and whoami's stdout is meant to be captured
-    // (`--allow $(proxy-rs --config x whoami)`), so the banner and logs go to stderr instead. Every
+    // (`--allow $(proxy-rs whoami)`), so the banner and logs go to stderr instead. Every
     // other mode prints its own banner line, with its settings appended.
     let quiet_stdout = match (&cli.command, &client_run) {
         (Some(Command::Whoami), _) => Some("whoami"),
@@ -308,7 +276,8 @@ async fn main() -> Result<()> {
             println!("{}", config::load_secret_key()?.public());
             Ok(())
         }
-        (Some(Command::Configs), _) => list_configs(),
+        (Some(Command::Runs), _) => list_runs(),
+        (Some(Command::Run(_)), _) => unreachable!("`run` is expanded into the saved command first"),
         (None, Some(ClientRun::Listen { addr, retry })) => {
             run_listen(addr, node_id, name, retry).await.map_err(|e| failed("Client failed", e))
         }
