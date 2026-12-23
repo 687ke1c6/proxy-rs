@@ -1,0 +1,3 @@
+# Written by `publishit --feature`: the feature publishit uses here
+# when no --feature is given.
+feature = "proxy-rs"
