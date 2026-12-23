@@ -6,7 +6,7 @@
 # outside that allowlist must be refused with SOCKS5 reply 0x02 ("not allowed").
 # The server is saved as a run with --save and then started with `run`. It only admits
 # the test client's node id (--allow), so a client with another identity (its own
-# instance directory) must be refused at its startup ping.
+# config file) must be refused at its startup ping.
 # Finally the server is stopped, and the client (no --retry) must exit with an error.
 #
 # Usage:
@@ -40,11 +40,10 @@ fi
 
 WORKDIR=$(mktemp -d)
 cd "$WORKDIR"
-export HOME="$WORKDIR" # isolate ~/.proxy-rs from the real dev one
-# Server and client run on one host here, so each gets its own instance directory
-# (PROXY_RS_HOME), so its own config.toml and node id.
-SERVER_HOME="$WORKDIR/server"
-CLIENT_HOME="$WORKDIR/client"
+export HOME="$WORKDIR" # isolate ~/.proxy-rs/config.toml from the real dev file
+# Server and client run on one host here, so each gets its own config file (= node id).
+SERVER_CONFIG="$WORKDIR/server.toml"
+CLIENT_CONFIG="$WORKDIR/client.toml"
 
 NCAT_PID=""
 SERVER_PID=""
@@ -74,16 +73,16 @@ for _ in $(seq 1 50); do
 done
 
 # Creates the client's config (its identity) on first use; stdout is just its id.
-CLIENT_ID=$(PROXY_RS_HOME="$CLIENT_HOME" "$BIN" whoami)
+CLIENT_ID=$("$BIN" whoami --config "$CLIENT_CONFIG")
 echo "client NodeId: $CLIENT_ID"
 
 # Saves the run ([run.smoke]) and the client ([clients]) instead of running...
-PROXY_RS_HOME="$SERVER_HOME" "$BIN" socks5 -t "$ALLOWED_TARGET" --allow "$CLIENT_ID" --save smoke 2>/dev/null
-grep -q "^$CLIENT_ID = " "$SERVER_HOME/config.toml" || { echo "--save didn't add the client to [clients]:" >&2; cat "$SERVER_HOME/config.toml" >&2; exit 1; }
+"$BIN" socks5 --config "$SERVER_CONFIG" -t "$ALLOWED_TARGET" --allow "$CLIENT_ID" --save smoke 2>/dev/null
+grep -q "^$CLIENT_ID = " "$SERVER_CONFIG" || { echo "--save didn't add the client to [clients]:" >&2; cat "$SERVER_CONFIG" >&2; exit 1; }
 
 # ...so `run` starts it.
 echo "== starting proxy-rs socks5 server from its saved run ($WORKDIR/server.log) =="
-PROXY_RS_HOME="$SERVER_HOME" "$BIN" run smoke >server.log 2>&1 &
+"$BIN" --config "$SERVER_CONFIG" run smoke >server.log 2>&1 &
 SERVER_PID=$!
 
 NODE_ID=""
@@ -105,7 +104,7 @@ fi
 echo "server NodeId: $NODE_ID"
 
 echo "== starting proxy-rs client ($WORKDIR/client.log) =="
-PROXY_RS_HOME="$CLIENT_HOME" "$BIN" --listen "127.0.0.1:$SOCKS5_PORT" -n "$NODE_ID" >client.log 2>&1 &
+"$BIN" --config "$CLIENT_CONFIG" --listen "127.0.0.1:$SOCKS5_PORT" -n "$NODE_ID" >client.log 2>&1 &
 CLIENT_PID=$!
 
 READY=0
@@ -159,7 +158,7 @@ fi
 echo "OK: target outside the allowlist was refused: $DENIED_ERR"
 
 echo "== starting a client with another identity (not in the server's allowlist) =="
-STRANGER_OUT=$(PROXY_RS_HOME="$WORKDIR/stranger" timeout 30 "$BIN" --listen "127.0.0.1:$((SOCKS5_PORT + 1))" -n "$NODE_ID" 2>&1) && STRANGER_EXIT=0 || STRANGER_EXIT=$?
+STRANGER_OUT=$(timeout 30 "$BIN" --config "$WORKDIR/stranger.toml" --listen "127.0.0.1:$((SOCKS5_PORT + 1))" -n "$NODE_ID" 2>&1) && STRANGER_EXIT=0 || STRANGER_EXIT=$?
 if [[ "$STRANGER_EXIT" -eq 0 || "$STRANGER_EXIT" -eq 124 || "$STRANGER_OUT" != *"not in its allowlist"* ]]; then
     echo "expected the unlisted client to be refused, got exit $STRANGER_EXIT: $STRANGER_OUT" >&2
     exit 1

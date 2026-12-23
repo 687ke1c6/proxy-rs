@@ -35,10 +35,9 @@ test *args:
 e2e:
     cargo test --test e2e -- --ignored --nocapture
 
-# Instance directory for the server recipes. Separate from the default one (~/.proxy-rs)
-# the client recipes use, so a server and a client can run on this machine (each
-# instance is its own node id).
-server_home := env_var('HOME') + "/.proxy-rs-server"
+# Config file for the server recipes. Separate from the default one the client recipes
+# use, so a server and a client can run on this machine (each file is its own node id).
+server_config := env_var('HOME') + "/.proxy-rs/server.toml"
 
 # Print this machine's client node id (for a server's --allow)
 whoami:
@@ -46,11 +45,11 @@ whoami:
 
 # Run a server: `just server socks5 -t '*'`, `just server tunnel --remote-host localhost --remote-port 22`
 server mode *args:
-    cargo run -- {{mode}} --home "{{server_home}}" {{args}}
+    cargo run -- {{mode}} --config "{{server_config}}" {{args}}
 
 # Run an open SOCKS5 server (any target) allowing only this machine's client key
 server-local *args:
-    cargo run -- socks5 --home "{{server_home}}" --allow "$(cargo run -q -- whoami)" -t '*' {{args}}
+    cargo run -- socks5 --config "{{server_config}}" --allow "$(cargo run -q -- whoami)" -t '*' {{args}}
 
 # Client: forward local <listen> to the saved server <name> (omit name for the interactive menu)
 listen name="" listen="127.0.0.1:1080" *args:

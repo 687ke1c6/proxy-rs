@@ -1,5 +1,5 @@
-//! The config file: one TOML file per instance, `~/.proxy-rs/config.toml` (or under
-//! `--home`/`PROXY_RS_HOME`), holding this node's secret key (so its node id), the servers
+//! The config file: one TOML file per instance, `~/.proxy-rs/config.toml` (or
+//! `--config`/`PROXY_RS_CONFIG`), holding this node's secret key (so its node id), the servers
 //! it knows (client side), the clients it admits (server side) and its saved runs
 //! (`[run.<name>]`). Created on first use: an instance always has the same identity.
 //!
@@ -28,14 +28,15 @@ const MODE: &str = "mode";
 /// The values `mode` may have in a saved run: the server modes.
 const MODES: &[&str] = &["socks5", "http", "tunnel", "rsync"];
 
-static HOME: OnceLock<PathBuf> = OnceLock::new();
+static OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 static SAVING: OnceLock<bool> = OnceLock::new();
 
-/// Points the instance at `home` (from `--home`/`PROXY_RS_HOME`) instead of `~/.proxy-rs`,
-/// and records whether `--save` was given. Call once, before anything reads the config.
-pub fn init(home: Option<PathBuf>, save: bool) {
-    if let Some(home) = home {
-        let _ = HOME.set(home);
+/// Points the instance at the config file `path` (from `--config`/`PROXY_RS_CONFIG`)
+/// instead of `~/.proxy-rs/config.toml`, and records whether `--save` was given. Call once,
+/// before anything reads the config.
+pub fn init(path: Option<PathBuf>, save: bool) {
+    if let Some(path) = path {
+        let _ = OVERRIDE.set(path);
     }
     let _ = SAVING.set(save);
 }
@@ -46,19 +47,16 @@ pub fn saving() -> bool {
     SAVING.get().copied().unwrap_or(false)
 }
 
-/// The instance directory: `~/.proxy-rs` unless overridden.
-fn home() -> Result<PathBuf> {
-    match HOME.get() {
-        Some(home) => Ok(home.clone()),
-        None => Ok(dirs::home_dir().context("failed to determine home directory")?.join(".proxy-rs")),
-    }
-}
-
-/// The config file, `<home>/config.toml`, created (with a new key) if missing.
+/// The config file, `~/.proxy-rs/config.toml` unless overridden, created (with its
+/// directory and a new key) if missing.
 pub fn config_path() -> Result<PathBuf> {
-    let dir = home()?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    let path = dir.join("config.toml");
+    let path = match OVERRIDE.get() {
+        Some(path) => path.clone(),
+        None => dirs::home_dir().context("failed to determine home directory")?.join(".proxy-rs").join("config.toml"),
+    };
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    }
     if !path.exists() {
         create(&path)?;
     }
@@ -214,7 +212,7 @@ fn args_from_run(doc: &DocumentMut, name: &str, skip: &[&str]) -> Result<Vec<Str
             continue;
         }
         anyhow::ensure!(
-            key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !["home", "save"].contains(&key),
+            key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !["config", "save"].contains(&key),
             "{}: {key:?} is not a flag that can be saved",
             in_run()
         );
@@ -477,7 +475,7 @@ mod tests {
         assert_eq!(args(run, &["node-id", "retry"]).unwrap(), ["--listen", "127.0.0.1:1080"]);
         assert_eq!(args("mode = \"tunnel\"\nremote-port = 22\n", &[]).unwrap(), ["tunnel", "--remote-port", "22"]);
         assert!(args("", &[]).unwrap().is_empty());
-        assert!(args("home = \"other\"\n", &[]).is_err());
+        assert!(args("config = \"other\"\n", &[]).is_err());
         assert!(args("Listen = \"x\"\n", &[]).is_err());
         assert!(args("mode = \"run\"\n", &[]).is_err(), "mode must be a server mode");
     }

@@ -108,10 +108,10 @@ remote-port = 22
 
 `proxy-rs whoami` prints the node ID and nothing else.
 
-Run **one `proxy-rs` per instance**. Two processes with the same key would claim the same node ID. To run several nodes on one machine (say, a server and a client while testing), give each its own instance directory with `--home <dir>` or `PROXY_RS_HOME`:
+Run **one `proxy-rs` per instance**. Two processes with the same key would claim the same node ID. To run several nodes on one machine (say, a server and a client while testing), give each its own config file with `--config <file>` (or `PROXY_RS_CONFIG`). Another file is another node, with its own key, servers, clients and saved runs:
 
 ```bash
-proxy-rs --home ~/.proxy-rs-server socks5 -t '*'
+proxy-rs --config ~/.proxy-rs/server.toml socks5 -t '*'
 ```
 
 In containers, mount a volume on `/home/rust/.proxy-rs` to keep the node ID when the container is recreated.
@@ -287,7 +287,7 @@ ssh -o ProxyCommand="proxy-rs run homessh" user@anything
 
 | Flag | Env var | Description |
 |---|---|---|
-| `--home <DIR>` | `PROXY_RS_HOME` | Instance directory holding `config.toml` (default `~/.proxy-rs`). Another directory is another node. |
+| `-c, --config <FILE>` | `PROXY_RS_CONFIG` | Config file (default `~/.proxy-rs/config.toml`), created if missing. Another file is another node. |
 | `--save <NAME>` | | Save the command as a run instead of running it: its flags into `[run.<NAME>]`, `--allow` IDs into `[clients]`, the server into `[servers]`. |
 
 A flag on the command line always wins over its environment variable.
@@ -332,4 +332,4 @@ cargo test                  # unit tests
 cargo test -- --ignored     # end-to-end SOCKS5 test (needs the devcontainer)
 ```
 
-The e2e test ([`tests/e2e/socks5_proxy.sh`](tests/e2e/socks5_proxy.sh)) starts a real `socks5` server and a client (`--listen`) in a throwaway `HOME`, each with its own instance directory (`PROXY_RS_HOME`): the server is saved with `--save` and started with `run`. It also starts a local `ncat` HTTP listener on port 4001 as the target. The server only allows `-t localhost:4001` and the test client's node ID (`--allow`). The test curls that listener through the proxy, then checks that a target outside the allowlist (`localhost:4002`) is refused with SOCKS5 reply `0x02`, and that a client with another identity is refused at startup. It needs `ncat` installed (the devcontainer has it).
+The e2e test ([`tests/e2e/socks5_proxy.sh`](tests/e2e/socks5_proxy.sh)) starts a real `socks5` server and a client (`--listen`) in a throwaway `HOME`, each with its own `--config` file: the server is saved with `--save` and started with `run`. It also starts a local `ncat` HTTP listener on port 4001 as the target. The server only allows `-t localhost:4001` and the test client's node ID (`--allow`). The test curls that listener through the proxy, then checks that a target outside the allowlist (`localhost:4002`) is refused with SOCKS5 reply `0x02`, and that a client with another identity is refused at startup. It needs `ncat` installed (the devcontainer has it).

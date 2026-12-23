@@ -29,11 +29,11 @@ container). Save a command to rerun it by name:
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// instance directory holding config.toml (this node's identity); another directory
-    /// is another node, e.g. to test a server and a client on one machine
-    /// [default: ~/.proxy-rs]
-    #[arg(long, value_name = "DIR", env = "PROXY_RS_HOME", global = true)]
-    pub home: Option<PathBuf>,
+    /// config file: this node's key (so its node id), saved servers, allowed clients and
+    /// saved runs; created if missing. Another file is another node, e.g. to test a server
+    /// and a client on one machine [default: ~/.proxy-rs/config.toml]
+    #[arg(short = 'c', long, value_name = "FILE", env = "PROXY_RS_CONFIG", global = true)]
+    pub config: Option<PathBuf>,
 
     /// save this server or client command as the run NAME (replacing one of that name)
     /// instead of running it, for `proxy-rs run NAME`; --allow ids go to [clients] and the

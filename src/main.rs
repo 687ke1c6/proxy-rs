@@ -191,7 +191,7 @@ async fn main() -> Result<()> {
     let usage_error = |msg: String| -> ! { Cli::command().error(ErrorKind::ArgumentConflict, msg).exit() };
 
     // First, so every banner (and anything else) sees the right instance.
-    config::init(cli.home.clone(), cli.save.is_some());
+    config::init(cli.config.clone(), cli.save.is_some());
     let (matches, cli) = match &cli.command {
         Some(Command::Run(RunArgs { name, rest })) => {
             if cli.save.is_some() {
