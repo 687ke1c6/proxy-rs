@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::BANNER;
 use crate::allowlist::{ClientAllowlist, ClientGate};
-use crate::config::{banner_suffix, config_path, load_secret_key};
+use crate::config::{self, banner_suffix, load_secret_key};
 use crate::protocols::ping::{alpn::PING_ALPN, ping_protocol_handler::PingServerProtocol};
 use crate::protocols::stream::{alpn::STREAM_ALPN, rsync::Volumes, stream_protocol_handler::{Mode, StreamServerProtocol}};
 
@@ -39,9 +39,8 @@ fn rsync_on_path() -> bool {
 
 /// Runs a server in `mode`, admitting `allow` plus the config file's `[clients]`.
 pub async fn run_server(mode: Mode, allow: Vec<String>) -> Result<()> {
-    // Before the allowlist is read: creates the config file if this is the first run.
     let secret_key = load_secret_key()?;
-    let allowlist = ClientAllowlist::new(&allow, config_path()?)?;
+    let allowlist = ClientAllowlist::new(&allow, config::file())?;
     let clients = allowlist.count()?;
 
     // Printed rather than logged: the operator should see exactly what is exposed even at
@@ -78,7 +77,11 @@ pub async fn run_server(mode: Mode, allow: Vec<String>) -> Result<()> {
         eprintln!("WARNING: open proxy (-t '*'): clients can reach any host, including localhost and the LAN");
     }
     if clients == 0 {
-        eprintln!("WARNING: no allowlist: anyone with this node id can connect (see --allow, or [clients] in {})", allowlist.file().display());
+        let file_hint = allowlist.file().map(|f| format!(", or [clients] in {}", f.display())).unwrap_or_default();
+        eprintln!("WARNING: no allowlist: anyone with this node id can connect (see --allow{file_hint})");
+    }
+    if allowlist.file().is_none() {
+        eprintln!("WARNING: no --config: this node id changes on every run (keep one with --config <NAME> --save)");
     }
 
     let endpoint = Endpoint::builder(presets::N0)

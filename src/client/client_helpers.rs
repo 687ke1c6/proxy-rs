@@ -131,15 +131,26 @@ fn prompt_node_id() -> Result<EndpointId> {
 }
 
 /// Resolves the server node id for a client mode from `-n`/`--name`, returning
-/// `(name, node_id)` so callers can print a human-readable name instead of just the id:
-/// - both given: use `id` if known (renaming its entry to `name`), else add it as `name`.
-/// - only `-n`: use `id` if known, else add it under a generated name.
-/// - only `--name`: use the saved id for `name` if known, else prompt for an id and save it as `name`.
+/// `(name, node_id)` so callers can print a human-readable name instead of just the id.
+/// `[servers]` is only written with `--save` (or by the menu's `<new>` entry):
+/// - both given: `name` is the server's name; with `--save`, saved (or renamed) as such.
+/// - only `-n`: its saved name if known; with `--save`, an unknown id is saved under a
+///   generated name.
+/// - only `--name`: the saved id for `name`; with `--save`, an unknown name prompts for an id.
 /// - neither: interactive `Select` menu of known servers, plus `<new>`.
+///
+/// Without `--config` there are no saved servers: only `-n` works.
 pub fn resolve_node_id(node_id: Option<String>, name: Option<String>) -> Result<(Option<String>, EndpointId)> {
     let node_id = node_id
         .map(|id| EndpointId::from_str(id.trim()).with_context(|| "Could not parse server node id"))
         .transpose()?;
+    if config::file().is_none() {
+        anyhow::ensure!(name.is_none(), "--name needs --config <NAME>: saved server names live in a config");
+        return node_id.map(|id| (None, id)).context(
+            "pass -n <node-id>: without --config there are no saved servers to pick from",
+        );
+    }
+    let save = config::saving();
     match (node_id, name) {
         (Some(id), Some(name)) => {
             let servers = load()?;
@@ -151,6 +162,7 @@ pub fn resolve_node_id(node_id: Option<String>, name: Option<String>) -> Result<
             }
             match servers.iter().find(|s| s.id == id) {
                 Some(known) if known.name.as_deref() == Some(&name) => {}
+                _ if !save => {}
                 Some(_) => {
                     info!("Naming saved server [{}] \"{name}\"", short_id(id));
                     save_server(id, Some(&name), &[])?;
@@ -161,11 +173,12 @@ pub fn resolve_node_id(node_id: Option<String>, name: Option<String>) -> Result<
         }
         (Some(id), None) => match load()?.into_iter().find(|s| s.id == id) {
             Some(known) => Ok((known.name, id)),
-            None => {
+            None if save => {
                 let name = generate_name();
                 save_server(id, Some(&name), &[])?;
                 Ok((Some(name), id))
             }
+            None => Ok((None, id)),
         },
         (None, Some(name)) => {
             let servers = load()?;
@@ -180,19 +193,24 @@ pub fn resolve_node_id(node_id: Option<String>, name: Option<String>) -> Result<
                     }
                     Ok((Some(name), known.id))
                 }
-                None => {
+                None if save => {
                     let id = prompt_node_id()?;
                     save_server(id, Some(&name), &[])?;
                     Ok((Some(name), id))
                 }
+                None => anyhow::bail!(
+                    "no saved server named \"{name}\" in config {}; save one with --name \"{name}\" -n <node-id> --save",
+                    config::display_name()
+                ),
             }
         }
         (None, None) => select_known_server(),
     }
 }
 
-/// Reads the config file's `[servers]`, in file order.
+/// Reads the config file's `[servers]`, in file order (empty without a config).
 fn load() -> Result<Vec<KnownServer>> {
-    let entries = config::read_ids(&config::config_path()?, config::SERVERS)?;
+    let Some(path) = config::file() else { return Ok(Vec::new()) };
+    let entries = config::read_ids(&path, config::SERVERS)?;
     Ok(entries.into_iter().map(|(id, name)| KnownServer { id, name }).collect())
 }

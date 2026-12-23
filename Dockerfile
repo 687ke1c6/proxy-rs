@@ -24,4 +24,7 @@ COPY --from=builder /usr/local/cargo/bin/proxy-rs /usr/local/bin/proxy-rs
 USER rust
 WORKDIR /home/rust
 
+# No --config: a new node id on every start. To keep one, mount a volume on
+# /home/rust/.proxy-rs, save a run into it once (`proxy-rs --config server socks5 -t '*' --save`)
+# and run `proxy-rs --config server`.
 CMD ["proxy-rs", "socks5", "-t", "*"]

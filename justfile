@@ -35,25 +35,29 @@ test *args:
 e2e:
     cargo test --test e2e -- --ignored --nocapture
 
-# Config file for the server recipes. Separate from the default one the client recipes
-# use, so a server and a client can run on this machine (each file is its own node id).
+# Configs (~/.proxy-rs/<name>.toml) for the recipes: a server and a client on this machine
+# need one each (each config is its own node id). `whoami --save` creates them if missing.
 server_config := "server"
+client_config := "client"
 
 # Print this machine's client node id (for a server's --allow)
 whoami:
-    cargo run -q -- whoami
+    @cargo run -q -- --config {{client_config}} whoami --save
 
 # Run a server: `just server socks5 -t '*'`, `just server tunnel --remote-host localhost --remote-port 22`
 server mode *args:
-    cargo run -- {{mode}} --config "{{server_config}}" {{args}}
+    @cargo run -q -- --config {{server_config}} whoami --save >/dev/null
+    cargo run -- {{mode}} --config {{server_config}} {{args}}
 
 # Run an open SOCKS5 server (any target) allowing only this machine's client key
 server-local *args:
-    cargo run -- socks5 --config "{{server_config}}" --allow "$(cargo run -q -- whoami)" -t '*' {{args}}
+    @cargo run -q -- --config {{server_config}} whoami --save >/dev/null
+    cargo run -- socks5 --config {{server_config}} --allow "$(cargo run -q -- --config {{client_config}} whoami --save)" -t '*' {{args}}
 
 # Client: forward local <listen> to the saved server <name> (omit name for the interactive menu)
 listen name="" listen="127.0.0.1:1080" *args:
-    cargo run -- --listen {{listen}} {{ if name != "" { "--name '" + name + "'" } else { "" } }} {{args}}
+    @cargo run -q -- --config {{client_config}} whoami --save >/dev/null
+    cargo run -- --config {{client_config}} --listen {{listen}} {{ if name != "" { "--name '" + name + "'" } else { "" } }} {{args}}
 
 # rsync push a directory into a volume of an rsync server, e.g. `just sync <id> ./dir/ media/backup/`
 sync node src dest: build

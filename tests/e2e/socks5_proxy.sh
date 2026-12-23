@@ -4,8 +4,9 @@
 # the proxy and check the response.
 # The server only allows `-t $ALLOWED_TARGET`, so a second curl to a target
 # outside that allowlist must be refused with SOCKS5 reply 0x02 ("not allowed").
-# The server only admits the test client's node id (--allow), so a client with a
-# different key (its own --config file) must be refused at its startup ping.
+# The server is saved into its config with --save and then started by config alone.
+# It only admits the test client's node id (--allow), so a client without a config
+# (a temporary node id) must be refused at its startup ping.
 # Finally the server is stopped, and the client (no --retry) must exit with an error.
 #
 # Usage:
@@ -71,11 +72,17 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 
-CLIENT_ID=$("$BIN" whoami --config "$CLIENT_CONFIG")
+# --save creates the config (a new node id); stdout is just that id.
+CLIENT_ID=$("$BIN" whoami --config "$CLIENT_CONFIG" --save)
 echo "client NodeId: $CLIENT_ID"
 
-echo "== starting proxy-rs socks5 server ($WORKDIR/server.log) =="
-"$BIN" socks5 --config "$SERVER_CONFIG" -t "$ALLOWED_TARGET" --allow "$CLIENT_ID" >server.log 2>&1 &
+# Saves the run ([run]) and the client ([clients]) instead of running...
+"$BIN" socks5 --config "$SERVER_CONFIG" -t "$ALLOWED_TARGET" --allow "$CLIENT_ID" --save >/dev/null
+grep -q "^$CLIENT_ID = " "$SERVER_CONFIG" || { echo "--save didn't add the client to [clients]:" >&2; cat "$SERVER_CONFIG" >&2; exit 1; }
+
+# ...so the config alone starts it.
+echo "== starting proxy-rs socks5 server from its saved config ($WORKDIR/server.log) =="
+"$BIN" --config "$SERVER_CONFIG" >server.log 2>&1 &
 SERVER_PID=$!
 
 NODE_ID=""
@@ -150,8 +157,8 @@ fi
 
 echo "OK: target outside the allowlist was refused: $DENIED_ERR"
 
-echo "== starting a client that is not in the server's --allow list =="
-STRANGER_OUT=$(timeout 30 "$BIN" --config "$WORKDIR/stranger.toml" --listen "127.0.0.1:$((SOCKS5_PORT + 1))" -n "$NODE_ID" 2>&1) && STRANGER_EXIT=0 || STRANGER_EXIT=$?
+echo "== starting a client without a config (temporary node id, not in the server's allowlist) =="
+STRANGER_OUT=$(timeout 30 "$BIN" --listen "127.0.0.1:$((SOCKS5_PORT + 1))" -n "$NODE_ID" 2>&1) && STRANGER_EXIT=0 || STRANGER_EXIT=$?
 if [[ "$STRANGER_EXIT" -eq 0 || "$STRANGER_EXIT" -eq 124 || "$STRANGER_OUT" != *"not in its allowlist"* ]]; then
     echo "expected the unlisted client to be refused, got exit $STRANGER_EXIT: $STRANGER_OUT" >&2
     exit 1

@@ -4,14 +4,19 @@ const USAGE: &str = "\
 proxy-rs <socks5|http|tunnel|rsync> [OPTIONS]     run a server in that mode
        proxy-rs --listen <ADDR> [-n <NODE_ID>]           run a client: forward a local port to a server
        proxy-rs --pipe -n <NODE_ID> [ARGS]...            run a client: forward stdin/stdout to a server
-       proxy-rs whoami                                   print this node's id
-       proxy-rs configs                                  list the named configs (--config <NAME>)";
+       proxy-rs --config <NAME>                          run what that config saved (see --save)
+       proxy-rs whoami --config <NAME>                   print that config's node id
+       proxy-rs configs                                  list the named configs";
 
 const AFTER_HELP: &str = "\
 The server decides what a connection does (its mode); a client only forwards bytes to
 it, so the same client command works against any server. One server runs one mode: for
-several on a host, give each its own config (and so its own node id): --config <NAME> uses
-~/.proxy-rs/<NAME>.toml, created on first use.";
+several on a host, give each its own config (and so its own node id).
+
+Without --config a node gets a new node id on every run and nothing is written. To keep
+a node, save it: `proxy-rs --config ssh tunnel --remote-host localhost --remote-port 22
+--save` creates ~/.proxy-rs/ssh.toml holding its key and that run; `proxy-rs --config ssh`
+then runs it.";
 
 #[derive(Parser)]
 #[command(
@@ -22,11 +27,17 @@ several on a host, give each its own config (and so its own node id): --config <
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// this node's config (key, saved servers, allowed clients), created if missing: a
-    /// name for ~/.proxy-rs/<NAME>.toml, or a file path (containing '/' or ending in
-    /// .toml) [default: config, i.e. ~/.proxy-rs/config.toml]
+    /// this node's config (key, saved run, servers, allowed clients): a name for
+    /// ~/.proxy-rs/<NAME>.toml, or a file path (containing '/' or ending in .toml); must
+    /// exist unless --save [default: none: a new node id every run, nothing saved]
     #[arg(short = 'c', long, value_name = "NAME|FILE", env = "PROXY_RS_CONFIG", global = true)]
     pub config: Option<String>,
+
+    /// save into --config (creating it if needed) instead of running: the mode or client
+    /// flags as its run, --allow ids into [clients], the server into [servers]; then exit.
+    /// With nothing to run (or with whoami), just creates the config
+    #[arg(long, global = true)]
+    pub save: bool,
 
     #[command(flatten)]
     pub client: ClientArgs,
@@ -85,7 +96,7 @@ pub enum Command {
 
 #[derive(Args)]
 pub struct AllowArgs {
-    /// client node id allowed to connect, as printed by `proxy-rs whoami` there
+    /// client node id allowed to connect, as printed by `proxy-rs --config <NAME> whoami` there
     /// (repeatable); merged with the config file's [clients]; if both are empty, any
     /// client may connect
     #[arg(long = "allow", value_name = "NODE_ID", env = "PROXY_RS_ALLOW", value_delimiter = ',')]

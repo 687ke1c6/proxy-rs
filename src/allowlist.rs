@@ -12,13 +12,13 @@ use crate::protocols::ping::alpn::PING_ALPN;
 use crate::stream_helpers::{PathKindWatch, close_reason_suffix};
 
 /// Which client node IDs may connect to the server: `--allow` IDs (fixed at startup)
-/// plus the config file's `[clients]` table, which is re-read on every connection so
-/// clients can be added or revoked without a restart. If both are empty, every client is
-/// allowed.
+/// plus the config file's `[clients]` table (if it runs with a config), which is re-read on
+/// every connection so clients can be added or revoked without a restart. If both are
+/// empty, every client is allowed.
 #[derive(Debug)]
 pub struct ClientAllowlist {
     fixed: HashSet<EndpointId>,
-    file: PathBuf,
+    file: Option<PathBuf>,
 }
 
 /// Whether a client may connect, and its label from `[clients]` if it has one.
@@ -29,7 +29,7 @@ pub enum Access {
 }
 
 impl ClientAllowlist {
-    pub fn new(allow: &[String], file: PathBuf) -> Result<Self> {
+    pub fn new(allow: &[String], file: Option<PathBuf>) -> Result<Self> {
         let fixed = allow
             .iter()
             .map(|id| EndpointId::from_str(id.trim()).with_context(|| format!("invalid --allow node id {id:?}")))
@@ -37,9 +37,11 @@ impl ClientAllowlist {
         Ok(ClientAllowlist { fixed, file })
     }
 
-    /// Reads the config file's `[clients]`: id -> optional label. A missing file counts as empty.
+    /// Reads the config file's `[clients]`: id -> optional label. No file (or a missing one)
+    /// counts as empty.
     pub fn read_file(&self) -> Result<HashMap<EndpointId, Option<String>>> {
-        Ok(config::read_ids(&self.file, config::CLIENTS)?.into_iter().collect())
+        let Some(file) = &self.file else { return Ok(HashMap::new()) };
+        Ok(config::read_ids(file, config::CLIENTS)?.into_iter().collect())
     }
 
     /// Number of distinct clients currently allowed: `--allow` IDs plus the file's.
@@ -49,8 +51,8 @@ impl ClientAllowlist {
         Ok(ids.len())
     }
 
-    pub fn file(&self) -> &PathBuf {
-        &self.file
+    pub fn file(&self) -> Option<&PathBuf> {
+        self.file.as_ref()
     }
 
     /// Re-reads the file, so edits take effect on the next connection. With no `--allow` IDs
@@ -133,14 +135,14 @@ mod tests {
 
     #[test]
     fn no_ids_anywhere_allows_everyone() {
-        let list = ClientAllowlist::new(&[], PathBuf::from("/nonexistent/config.toml")).unwrap();
+        let list = ClientAllowlist::new(&[], Some(PathBuf::from("/nonexistent/config.toml"))).unwrap();
         assert_eq!(list.check(id()), Access::Allowed { label: None });
     }
 
     #[test]
     fn missing_file_is_empty_and_fixed_ids_still_allowed() {
         let a = id();
-        let list = ClientAllowlist::new(&[a.to_string()], PathBuf::from("/nonexistent/config.toml")).unwrap();
+        let list = ClientAllowlist::new(&[a.to_string()], None).unwrap();
         assert!(list.read_file().unwrap().is_empty());
         assert_eq!(list.check(a), Access::Allowed { label: None });
         assert_eq!(list.check(id()), Access::Denied);
@@ -152,7 +154,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         let (a, b) = (id(), id());
-        let list = ClientAllowlist::new(&[], path.clone()).unwrap();
+        let list = ClientAllowlist::new(&[], Some(path.clone())).unwrap();
 
         std::fs::write(&path, format!("[clients]\n{a} = \"\"\n")).unwrap();
         assert_eq!(list.check(a), Access::Allowed { label: None });

@@ -23,12 +23,21 @@ struct NotAllowed(EndpointId);
 
 impl std::fmt::Display for NotAllowed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "server refused this client: node id {} is not in its allowlist; ask the server operator \
-             to add it with --allow or to [clients] in their config file (`proxy-rs whoami` prints the full id)",
-            short_id(self.0)
-        )
+        write!(f, "server refused this client: node id {} is not in its allowlist; ", short_id(self.0))?;
+        if crate::config::file().is_none() {
+            // A temporary id can't be allowlisted: it's gone after this run.
+            write!(
+                f,
+                "this client has no --config, so its node id changes on every run: create one with \
+                 `proxy-rs --config <NAME> whoami --save` and give that id to the server operator"
+            )
+        } else {
+            write!(
+                f,
+                "ask the server operator to add it with --allow or to [clients] in their config file \
+                 (`proxy-rs --config <NAME> whoami` prints the full id)"
+            )
+        }
     }
 }
 
